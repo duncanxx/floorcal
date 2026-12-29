@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "floorcal"
+version = "0.1.0"
+description = "Turn the pixels of a fixed camera into metres on the floor, from marks that are already there. Tells you how wrong it may be."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10"]
+keywords = ["camera calibration", "ground plane", "homography", "computer vision", "digital twin", "cctv"]
+
+[project.optional-dependencies]
+draw = ["opencv-python-headless>=4.8"]
+test = ["pytest>=8", "opencv-python-headless>=4.8"]
+
+[project.scripts]
+floorcal = "floorcal.cli:main"
+
+[tool.setuptools]
+packages = ["floorcal"]
+
+[tool.setuptools.package-data]
+floorcal = ["click.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
