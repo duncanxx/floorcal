@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>floorcal: click the marks</title>
+<style>
+:root { color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100vh; display: grid; grid-template-columns: 1fr 330px; background: #15181c; color: #e9edf0; }
+#stage { position: relative; overflow: hidden; cursor: crosshair; touch-action: none; }
+#stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#hint { position: absolute; left: 16px; bottom: 16px; padding: 8px 12px; border-radius: 6px; background: #15181cdd; pointer-events: none; max-width: calc(100% - 32px); }
+aside { overflow: auto; padding: 18px; background: #1d2227; display: flex; flex-direction: column; gap: 14px; }
+h1 { font-size: 18px; margin: 0; }
+.kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+button, .file { min-height: 44px; border: 0; border-radius: 6px; padding: 0 12px; font: inherit; font-weight: 600; background: #2e363d; color: inherit; cursor: pointer; display: grid; place-items: center; text-align: center; }
+button[aria-pressed=true], .main { background: #7fd8c0; color: #10201c; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible, .file:focus-within { outline: 2px solid #ffe08a; outline-offset: 2px; }
+.file input { position: absolute; opacity: 0; width: 1px; }
+label.n { display: grid; grid-template-columns: 1fr 110px; align-items: center; gap: 8px; }
+input[type=number], input[type=text] { width: 100%; min-height: 40px; border: 1px solid #49545d; border-radius: 6px; background: #15181c; color: inherit; font: inherit; padding: 0 10px; }
+ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+li { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; padding-left: 10px; border-left: 3px solid var(--c); }
+li small { color: #a9b4bc; display: block; }
+p { margin: 0; color: #c3ccd3; }
+@media (max-width: 800px) { body { grid-template: 55vh 1fr / 1fr; } }
+</style>
+<div id="stage"><canvas></canvas><div id="hint">Open a picture from your camera to start.</div></div>
+<aside>
+  <h1>Click the marks</h1>
+  <label class="file main">Open a picture<input id="pic" type="file" accept="image/*"></label>
+  <div class="kinds" role="group" aria-label="What to click">
+    <button data-k="rows" aria-pressed="true">Row</button><button data-k="lengths" aria-pressed="false">Length</button>
+    <button data-k="uprights" aria-pressed="false">Post</button><button data-k="places" aria-pressed="false">Known place</button>
+  </div>
+  <p id="how"></p>
+  <label class="n" id="mf"><span id="ml"></span><input id="m" type="number" min="0" step="any" value="1"></label>
+  <label class="n" id="xf" hidden><span>x, y in metres</span><input id="xy" type="text" placeholder="0, 0"></label>
+  <button id="end">Finish this row</button>
+  <button id="undo">Undo last click</button>
+  <ol id="list"></ol>
+  <button id="save" class="main" disabled>Save marks.json</button>
+  <label class="file">Open marks.json again<input id="old" type="file" accept=".json"></label>
+  <p>Nothing leaves this computer.</p>
+</aside>
+<script>
+const $ = q => document.querySelector(q), cv = $('canvas'), g = cv.getContext('2d'), st = $('#stage');
+const HOW = {
+  rows: ['Click things at equal steps on a straight line, in order: the same corner of each crossing stripe, floor tiles, parking bays. At least 3.', 'Step in metres'],
+  lengths: ['Click the two ends of something on the floor with a known length.', 'Length in metres'],
+  uprights: ['Click the foot of a post or door frame, then its top. Leave the height empty if you do not know it.', 'Height in metres'],
+  places: ['Click one point on the floor with a known place.', ''] };
+const COL = { rows: '#7fd8c0', lengths: '#ffd166', uprights: '#ff9b85', places: '#a5b8ff' }, NAME = { rows: 'Row', lengths: 'Length', uprights: 'Post', places: 'Place' };
+let img, kind = 'rows', done = [], now = [], view = { s: 1, x: 0, y: 0 }, mouse;
+const say = t => $('#hint').textContent = t;
+const pick = k => { finish(); kind = k; document.querySelectorAll('[data-k]').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === k)); $('#how').textContent = HOW[k][0]; $('#ml').textContent = HOW[k][1]; $('#mf').hidden = k === 'places'; $('#xf').hidden = k !== 'places'; $('#end').hidden = k !== 'rows'; };
+const size = () => { const v = parseFloat($('#m').value); return v > 0 ? v : null; };
+const place = () => { const v = $('#xy').value.split(/[,; ]+/).map(Number); return $('#xy').value.trim() && v.length === 2 && v.every(isFinite) ? v : null; };
+function finish() {
+  if (!now.length) return;
+  const n = now.length, m = size();
+  if (kind === 'rows' && n < 3) { say('A row needs at least 3 clicks.'); return; }
+  if (kind !== 'rows' && n < (kind === 'places' ? 1 : 2)) return;
+  if (kind !== 'places' && kind !== 'uprights' && !m) { say('Give the real size in metres first.'); return; }
+  done.push({ kind, m, xy: kind === 'places' ? place() : null, p: now }); now = []; show();
+}
+function add(p) {
+  if (!img || p[0] < 0 || p[1] < 0 || p[0] > img.width || p[1] > img.height) return;
+  if (kind === 'places' && !place()) { say('Give x and y in metres first.'); return; }
+  if ((kind === 'rows' || kind === 'lengths') && !size()) { say('Give the real size in metres first.'); return; }
+  if (kind !== 'rows' && now.length > 1) now = [];
+  now.push(p); say(kind === 'rows' ? `${now.length} clicked` : ''); if (kind === 'places' || (kind !== 'rows' && now.length === 2)) finish(); show();
+}
+function out() {
+  const o = { size: [img.width, img.height], rows: [], lengths: [], places: [], uprights: [] }, c = {}, r = p => p.map(v => +v.toFixed(1));
+  for (const e of done) { const name = `${NAME[e.kind]} ${c[e.kind] = (c[e.kind] || 0) + 1}`;
+    o[e.kind].push(e.kind === 'rows' ? { name, spacing: e.m, points: e.p.map(r) } : e.kind === 'lengths' ? { name, metres: e.m, points: e.p.map(r) } : e.kind === 'places' ? { name, xy: e.xy, point: r(e.p[0]) } : { name, foot: r(e.p[0]), top: r(e.p[1]), ...(e.m ? { metres: e.m } : {}) }); }
+  return o;
+}
+function load(o) { done = []; for (const k of Object.keys(COL)) for (const e of o[k] || []) done.push({ kind: k, m: e.spacing ?? e.metres ?? null, xy: e.xy || null, p: e.points || (e.point ? [e.point] : [e.foot, e.top]) }); now = []; show(); if (img && (o.size[0] !== img.width || o.size[1] !== img.height)) say(`These marks belong to a picture of ${o.size[0]} x ${o.size[1]} pixels.`); }
+function show() {
+  const c = {}; $('#list').replaceChildren(...done.map((e, i) => { const li = document.createElement('li'), t = document.createElement('div'), b = document.createElement('button'), n = c[e.kind] = (c[e.kind] || 0) + 1, s = document.createElement('small');
+    li.style.setProperty('--c', COL[e.kind]); t.textContent = `${NAME[e.kind]} ${n}`; s.textContent = e.kind === 'rows' ? `${e.p.length} clicks, ${e.m} m apart` : e.kind === 'places' ? `at ${e.xy.join(', ')} m` : e.m ? `${e.m} m` : 'height not known'; t.append(s); b.textContent = 'Delete'; b.setAttribute('aria-label', `Delete ${t.firstChild.textContent}`); b.onclick = () => { done.splice(i, 1); show(); }; li.append(t, b); return li; }));
+  $('#save').disabled = !img || !done.length; draw();
+}
+const at = p => [p[0] * view.s + view.x, p[1] * view.s + view.y], from = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }, pix = q => [(q[0] - view.x) / view.s, (q[1] - view.y) / view.s];
+function draw() {
+  const r = devicePixelRatio || 1, w = st.clientWidth, h = st.clientHeight; if (cv.width !== Math.round(w * r) || cv.height !== Math.round(h * r)) { cv.width = Math.round(w * r); cv.height = Math.round(h * r); }
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); if (!img) return;
+  g.imageSmoothingEnabled = view.s < 3; g.drawImage(img, view.x, view.y, img.width * view.s, img.height * view.s);
+  for (const e of [...done, { kind, p: now }]) { g.strokeStyle = g.fillStyle = COL[e.kind]; g.lineWidth = 2; g.beginPath(); e.p.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](...at(p))); g.stroke(); for (const p of e.p) { const q = at(p); g.beginPath(); g.arc(...q, 4, 0, 7); g.fill(); } }
+  if (mouse) { const p = pix(mouse), R = 64, x = mouse[0] > w - 190 ? mouse[0] - 150 : mouse[0] + 22, y = Math.max(6, mouse[1] - 150), z = 5 * Math.max(view.s, .8);      // a magnifying glass beside the pointer
+    g.save(); g.beginPath(); g.arc(x + R, y + R, R, 0, 7); g.clip(); g.fillStyle = '#000'; g.fillRect(x, y, 2 * R, 2 * R); g.imageSmoothingEnabled = false; g.drawImage(img, x + R - p[0] * z, y + R - p[1] * z, img.width * z, img.height * z); g.strokeStyle = '#fff'; g.lineWidth = 1; g.beginPath(); g.moveTo(x + R, y); g.lineTo(x + R, y + 2 * R); g.moveTo(x, y + R); g.lineTo(x + 2 * R, y + R); g.stroke(); g.restore(); }
+}
+const fit = () => { view.s = Math.min(st.clientWidth / img.width, st.clientHeight / img.height); view.x = (st.clientWidth - img.width * view.s) / 2; view.y = (st.clientHeight - img.height * view.s) / 2; };
+const zoom = (q, k) => { const p = pix(q); view.s = Math.min(20, Math.max(.05, view.s * k)); view.x = q[0] - p[0] * view.s; view.y = q[1] - p[1] * view.s; draw(); };
+const down = new Map(); let moved = 0, gap = 0;
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); down.set(e.pointerId, from(e)); if (down.size === 1) moved = 0; else { moved = 99; gap = 0; } };
+cv.onpointermove = e => { const q = from(e), o = down.get(e.pointerId); mouse = e.pointerType === 'mouse' ? q : null; if (o && img) { if (down.size === 1) { moved += Math.hypot(q[0] - o[0], q[1] - o[1]); if (moved > 5) { view.x += q[0] - o[0]; view.y += q[1] - o[1]; } } down.set(e.pointerId, q); if (down.size === 2) { const [a, b] = [...down.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (gap) zoom([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d / gap); gap = d; } } draw(); };
+cv.onpointerup = e => { const one = down.size === 1; down.delete(e.pointerId); if (one && moved <= 5) add(pix(from(e))); };
+cv.onpointercancel = e => down.delete(e.pointerId); cv.onpointerleave = () => { mouse = null; draw(); };
+cv.addEventListener('wheel', e => { e.preventDefault(); if (img) zoom(from(e), Math.exp(-e.deltaY / 500)); }, { passive: false });
+$('#pic').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { img = await createImageBitmap(f); } catch { say('This file is not a picture the browser can read.'); return; } fit(); say('Scroll to zoom, drag to move, click to mark.'); show(); };
+$('#old').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { load(JSON.parse(await f.text())); } catch { say('This is not a marks file.'); } };
+$('#end').onclick = finish; $('#undo').onclick = () => { if (now.length) now.pop(); else if (done.length) { const e = done.pop(); pick(e.kind); if (e.m) $('#m').value = e.m; if (e.xy) $('#xy').value = e.xy.join(', '); now = e.p.slice(0, -1); } show(); };
+$('#save').onclick = () => { finish(); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(out(), null, 1)], { type: 'application/json' })); a.download = 'marks.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => pick(b.dataset.k)); addEventListener('resize', draw); addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') finish(); if (e.key === 'z' && (e.ctrlKey || e.metaKey) && e.target.tagName !== 'INPUT') $('#undo').click(); });
+pick('rows');
+</script>
+</html>
